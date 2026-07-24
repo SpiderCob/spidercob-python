@@ -174,10 +174,10 @@ class Client:
             data=data,
             method=method,
             headers={
-                "Authorization": f"Bearer {self.api_key}",
+                "X-API-Key": self.api_key,
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "User-Agent": "spidercob-python/0.1.0",
+                "User-Agent": "spidercob-python/0.1.1",
             },
         )
         try:

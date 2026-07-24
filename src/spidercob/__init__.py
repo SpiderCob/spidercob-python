@@ -25,7 +25,7 @@ from spidercob._client import (
     RateLimitError,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __all__ = [
     "Client",
     "ScanResult",
