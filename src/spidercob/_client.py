@@ -253,3 +253,80 @@ class Client:
         if isinstance(data, list):
             return [ScanResult._from_dict(d) for d in data]
         return []
+
+    def scan_deps(self, path: str):
+        """
+        Scan a dependency manifest file for known CVEs using OSV.dev.
+
+        Wraps the ``osv-scan`` library (``pip install osv-scan``).
+        No API key required — queries OSV.dev directly.
+
+        Supported: requirements.txt, package.json, package-lock.json,
+        go.mod, Cargo.toml, pom.xml
+
+        Parameters
+        ----------
+        path:
+            Path to the manifest file.
+
+        Returns
+        -------
+        osv_scan.ScanResult
+
+        Raises
+        ------
+        ImportError
+            If ``osv-scan`` is not installed.
+
+        Examples
+        --------
+        >>> result = client.scan_deps("requirements.txt")
+        >>> result.highest_severity
+        'CRITICAL'
+        >>> result.critical[0].package
+        'django'
+        >>> result.critical[0].fix_versions
+        ['3.2.20']
+        """
+        try:
+            import osv_scan
+        except ImportError as exc:
+            raise ImportError(
+                "osv-scan is required for scan_deps(). "
+                "Install it with: pip install osv-scan"
+            ) from exc
+        return osv_scan.scan(path)
+
+    def scan_deps_text(self, content: str, ecosystem: str, source: str = "<text>"):
+        """
+        Scan dependency content directly for known CVEs using OSV.dev.
+
+        Parameters
+        ----------
+        content:
+            Raw manifest content as a string.
+        ecosystem:
+            One of: ``"PyPI"``, ``"npm"``, ``"Go"``, ``"crates.io"``, ``"Maven"``
+        source:
+            Label shown in results (default: ``"<text>"``).
+
+        Raises
+        ------
+        ImportError
+            If ``osv-scan`` is not installed.
+
+        Examples
+        --------
+        >>> result = client.scan_deps_text(
+        ...     "requests==2.27.0\\ndjango==3.2.1",
+        ...     ecosystem="PyPI",
+        ... )
+        """
+        try:
+            import osv_scan
+        except ImportError as exc:
+            raise ImportError(
+                "osv-scan is required for scan_deps_text(). "
+                "Install it with: pip install osv-scan"
+            ) from exc
+        return osv_scan.scan_text(content, ecosystem=ecosystem, source=source)

@@ -24,8 +24,9 @@ from spidercob._client import (
     AuthenticationError,
     RateLimitError,
 )
+from spidercob._models import classify_dlp_intent, classify_code_risk
 
-__version__ = "0.1.1"
+__version__ = "0.3.0"
 __all__ = [
     "Client",
     "ScanResult",
@@ -33,5 +34,7 @@ __all__ = [
     "SpidercobError",
     "AuthenticationError",
     "RateLimitError",
+    "classify_dlp_intent",
+    "classify_code_risk",
     "__version__",
 ]

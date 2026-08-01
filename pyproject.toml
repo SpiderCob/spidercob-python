@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "spidercob"
-version = "0.1.1"
+version = "0.3.0"
 description = "Python SDK for the Spidercob DLP API — scan, detect, and remediate sensitive data at scale"
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -29,7 +29,9 @@ Repository  = "https://github.com/SpiderCob/spidercob-python"
 "Bug Tracker" = "https://github.com/SpiderCob/spidercob-python/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "responses>=0.25"]
+deps = ["osv-scan>=0.1.1"]
+ml = ["setfit>=0.7", "huggingface_hub>=0.20"]
+dev = ["pytest>=7", "responses>=0.25", "osv-scan>=0.1.1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/spidercob"]
