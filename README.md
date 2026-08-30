@@ -95,6 +95,40 @@ if result.blocking:
     print(f"{len(result.blocking)} blocking issue(s) found")
 ```
 
+## Scan a whole repo, not just one file
+
+`scan_repo()` runs the same secrets + Semgrep vulnerability detection as
+`scan_code_file()` across every supported file in a directory or `.zip` —
+useful for scanning an entire project instead of one file at a time.
+
+```python
+result = client.scan_repo("./my-project")  # a directory, zipped automatically
+# or: client.scan_repo("codebase.zip")
+
+print(result.status)  # COMPLETED / PARTIAL / FAILED
+for v in result.vulnerabilities:
+    print(f"{v.type}: {v.description}")
+for s in result.secrets:
+    print(f"{s.type}: {s.description}")
+```
+
+This always runs as a background job server-side (each file costs a few
+seconds), so `scan_repo()` blocks and polls until it finishes by default.
+For a non-blocking version — e.g. in a web request handler — pass
+`poll=False` to get the job back immediately and poll it yourself:
+
+```python
+job = client.scan_repo("./my-project", poll=False)
+# ... later ...
+result = client.get_repo_scan(job.batch_id)
+if result.is_done:
+    print(result.status)
+```
+
+Directories are zipped in-memory, skipping `.git`, `node_modules`,
+`__pycache__`, `venv`, and other common noise directories. Capped
+server-side at 100 files / 25MB compressed.
+
 Supported extensions: `.py .js .ts .java .c .cpp .h .go .rb .php`. Actual
 vulnerability detection (as opposed to secrets-only) currently covers
 `.py/.js/.ts/.java/.go/.php`.

@@ -1,9 +1,11 @@
 """Spidercob API client."""
 from __future__ import annotations
 
+import io
 import os
 import time
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError
@@ -12,6 +14,26 @@ import json
 
 
 BASE_URL = "https://spidercob.com"
+
+# Directories skipped when scan_repo() zips a folder itself — none of these
+# are source a caller actually wants scanned, and skipping them keeps well
+# under the server's 100-file / 25MB caps on real projects.
+_REPO_EXCLUDE_DIRS = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "env",
+    "dist", "build", ".tox", ".mypy_cache", ".pytest_cache", ".next",
+    "vendor", "target",
+}
+
+
+def _zip_directory(dir_path: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for root, dirs, files in os.walk(dir_path):
+            dirs[:] = [d for d in dirs if d not in _REPO_EXCLUDE_DIRS]
+            for fn in files:
+                full_path = os.path.join(root, fn)
+                zf.write(full_path, arcname=os.path.relpath(full_path, dir_path))
+    return buf.getvalue()
 
 
 @dataclass
@@ -201,6 +223,77 @@ class CodeScanResult:
         )
 
 
+@dataclass
+class RepoFileResult:
+    """Scan outcome for one file within a scan_repo() job."""
+    label: str  # file path relative to the repo/zip root
+    status: str  # "completed" or "failed"
+    findings_count: int
+    findings: List[CodeFinding]
+    error: Optional[str] = None
+
+    @classmethod
+    def _from_dict(cls, d: Dict[str, Any]) -> "RepoFileResult":
+        return cls(
+            label=d.get("label", ""),
+            status=d.get("status", ""),
+            findings_count=d.get("findings_count", 0),
+            findings=[CodeFinding._from_dict(f) for f in (d.get("findings") or [])],
+            error=d.get("error"),
+        )
+
+
+@dataclass
+class RepoScanResult:
+    """
+    Result of ``Client.scan_repo()`` — a background job scanning every
+    supported file in a zip/directory. ``status`` is one of PENDING,
+    RUNNING, COMPLETED, PARTIAL (some files failed), or FAILED.
+    """
+    batch_id: str
+    status: str
+    total_items: int
+    completed: int
+    failed: int
+    results: List[RepoFileResult]
+    created_at: Optional[str] = None
+    completed_at: Optional[str] = None
+
+    @property
+    def is_done(self) -> bool:
+        return self.status in ("COMPLETED", "PARTIAL", "FAILED")
+
+    @property
+    def all_findings(self) -> List[CodeFinding]:
+        return [f for r in self.results for f in r.findings]
+
+    @property
+    def vulnerabilities(self) -> List[CodeFinding]:
+        return [f for f in self.all_findings if f.category == "VULNERABILITY"]
+
+    @property
+    def secrets(self) -> List[CodeFinding]:
+        return [f for f in self.all_findings if f.category == "SECRET"]
+
+    @property
+    def blocking(self) -> List[CodeFinding]:
+        """Findings the AI risk classifier marked BLOCK, across every file."""
+        return [f for f in self.all_findings if f.action == "BLOCK"]
+
+    @classmethod
+    def _from_dict(cls, d: Dict[str, Any]) -> "RepoScanResult":
+        return cls(
+            batch_id=d.get("batch_id", ""),
+            status=d.get("status", "PENDING"),
+            total_items=d.get("total_items", 0),
+            completed=d.get("completed", 0),
+            failed=d.get("failed", 0),
+            results=[RepoFileResult._from_dict(r) for r in (d.get("results") or [])],
+            created_at=d.get("created_at"),
+            completed_at=d.get("completed_at"),
+        )
+
+
 class SpidercobError(Exception):
     def __init__(self, message: str, status_code: Optional[int] = None):
         super().__init__(message)
@@ -312,7 +405,7 @@ class Client:
                 "X-API-Key": self.api_key,
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
                 "Accept": "application/json",
-                "User-Agent": "spidercob-python/0.4.0",
+                "User-Agent": "spidercob-python/0.5.0",
             },
         )
         return self._send(req)
@@ -421,6 +514,90 @@ class Client:
         filename = os.path.basename(path)
         data = self._request_multipart("POST", "/api/security/scan", "file", filename, content)
         return CodeScanResult._from_dict(data)
+
+    def scan_repo(
+        self,
+        path: str,
+        poll: bool = True,
+        poll_interval: float = 2.0,
+        poll_timeout: float = 600.0,
+    ) -> RepoScanResult:
+        """
+        Scan an entire repo or folder — secrets AND real vulnerability
+        detection (Semgrep AST/dataflow, not lexical regex) across every
+        supported file inside it, not just one file at a time.
+
+        Parameters
+        ----------
+        path:
+            A directory, or a path to an existing ``.zip``. A directory is
+            zipped in-memory automatically, skipping ``.git``,
+            ``node_modules``, ``__pycache__``, ``venv``, and other common
+            noise directories that would just burn the file cap on
+            nothing worth scanning.
+        poll:
+            This always runs as a background job server-side (each file
+            costs several seconds of Semgrep rule-loading). By default
+            (``True``) this method blocks and polls until the job
+            finishes. Pass ``False`` to get the job back immediately in
+            whatever state it's in (``PENDING``) and poll yourself with
+            ``get_repo_scan(batch_id)``.
+        poll_interval:
+            Seconds between polls when ``poll=True``.
+        poll_timeout:
+            Give up waiting after this many seconds and return whatever
+            state the job is in (it keeps running server-side regardless
+            — this only affects how long this call blocks).
+
+        Returns
+        -------
+        RepoScanResult
+            Findings across every file, with ``.vulnerabilities`` /
+            ``.secrets`` / ``.blocking`` convenience properties.
+
+        Notes
+        -----
+        Capped server-side at 100 files / 25MB compressed. Supported
+        extensions: .py .js .jsx .mjs .ts .tsx .java .go .php .c .cpp .h
+        .rb (vulnerability detection specifically covers
+        .py/.js/.ts/.java/.go/.php — the rest get secrets-only, same as
+        ``scan_code_file()``).
+
+        Examples
+        --------
+        >>> result = client.scan_repo("./my-project")
+        >>> result.status
+        'COMPLETED'
+        >>> for v in result.vulnerabilities:
+        ...     print(v.type, v.action)
+        """
+        if os.path.isdir(path):
+            zip_bytes = _zip_directory(path)
+            filename = os.path.basename(os.path.normpath(path)) + ".zip"
+        elif path.lower().endswith(".zip"):
+            with open(path, "rb") as fh:
+                zip_bytes = fh.read()
+            filename = os.path.basename(path)
+        else:
+            raise ValueError("scan_repo() expects a directory path or a .zip file path")
+
+        data = self._request_multipart("POST", "/api/scans/bulk/repo", "file", filename, zip_bytes)
+        batch_id = data["batch_id"]
+
+        if not poll:
+            return RepoScanResult._from_dict(data)
+
+        start = time.monotonic()
+        while True:
+            result = self.get_repo_scan(batch_id)
+            if result.is_done or (time.monotonic() - start) > poll_timeout:
+                return result
+            time.sleep(poll_interval)
+
+    def get_repo_scan(self, batch_id: str) -> RepoScanResult:
+        """Poll a scan_repo() job by ID for status and results."""
+        data = self._request("GET", f"/api/scans/bulk/{batch_id}")
+        return RepoScanResult._from_dict(data)
 
     def scan_deps(self, path: str):
         """

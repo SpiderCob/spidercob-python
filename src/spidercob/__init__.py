@@ -22,19 +22,23 @@ from spidercob._client import (
     Finding,
     CodeScanResult,
     CodeFinding,
+    RepoScanResult,
+    RepoFileResult,
     SpidercobError,
     AuthenticationError,
     RateLimitError,
 )
 from spidercob._models import classify_dlp_intent, classify_code_risk
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 __all__ = [
     "Client",
     "ScanResult",
     "Finding",
     "CodeScanResult",
     "CodeFinding",
+    "RepoScanResult",
+    "RepoFileResult",
     "SpidercobError",
     "AuthenticationError",
     "RateLimitError",
