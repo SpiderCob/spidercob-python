@@ -72,6 +72,33 @@ if result.has_findings:
     print(result.to_dict())
 ```
 
+## Scan for real vulnerabilities, not just secrets
+
+`scan_file()` above only looks for secrets/PII in a file's text.
+`scan_code_file()` runs the Spidercob API's static analysis engine — real
+AST/dataflow analysis via Semgrep, not lexical regex — to catch SQL
+injection, SSRF, command injection, and more, in addition to secrets.
+
+```python
+result = client.scan_code_file("app.py")
+
+for v in result.vulnerabilities:
+    print(f"{v.type} (line {v.line}): {v.description}")
+    print(f"  Remediation: {v.remediation}")
+
+for s in result.secrets:
+    print(f"{s.type}: {s.description}")
+
+# Everything the AI risk classifier marked as a real, actionable issue
+# (as opposed to a test fixture or unreachable/dead code)
+if result.blocking:
+    print(f"{len(result.blocking)} blocking issue(s) found")
+```
+
+Supported extensions: `.py .js .ts .java .c .cpp .h .go .rb .php`. Actual
+vulnerability detection (as opposed to secrets-only) currently covers
+`.py/.js/.ts/.java/.go/.php`.
+
 ## Retrieve past scans
 
 ```python

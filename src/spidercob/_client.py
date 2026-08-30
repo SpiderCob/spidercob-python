@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError
@@ -114,6 +115,92 @@ class ScanResult:
         )
 
 
+@dataclass
+class CodeFinding:
+    """One finding from ``Client.scan_code_file()`` — a different shape from
+    ``Finding`` (used by ``scan()``/``scan_file()``): code findings carry an
+    AI risk verdict and, for static-analysis findings, a source line number
+    and the underlying Semgrep rule ID, rather than a matched value/position.
+    """
+    category: str  # "SECRET" or "VULNERABILITY"
+    type: str
+    description: str
+    severity: str  # CRITICAL/HIGH/MEDIUM/LOW for secrets; HIGH/Unreachable for vulnerabilities
+    ai_risk: str
+    ai_confidence: float
+    action: str  # BLOCK / ALLOW / REVIEW
+    remediation: str = ""
+    line: Optional[int] = None
+    check_id: Optional[str] = None
+
+    @classmethod
+    def _from_dict(cls, d: Dict[str, Any]) -> "CodeFinding":
+        return cls(
+            category=d.get("category", ""),
+            type=d.get("type", ""),
+            description=d.get("description", ""),
+            severity=d.get("severity", ""),
+            ai_risk=d.get("ai_risk", ""),
+            ai_confidence=d.get("ai_confidence", 0.0),
+            action=d.get("action", ""),
+            remediation=d.get("remediation", ""),
+            line=d.get("line"),
+            check_id=d.get("check_id"),
+        )
+
+
+@dataclass
+class CodeScanResult:
+    id: int
+    verdict: str
+    risk_level: Optional[str]
+    threat_score: int
+    summary: str
+    report: str
+    findings: List[CodeFinding]
+    scan_type: str
+    source: str
+    created_at: str
+    scan_duration_ms: int
+
+    @property
+    def has_findings(self) -> bool:
+        return len(self.findings) > 0
+
+    @property
+    def vulnerabilities(self) -> List[CodeFinding]:
+        """Findings from real static analysis (Semgrep — AST/dataflow, not
+        regex), as opposed to secret detection."""
+        return [f for f in self.findings if f.category == "VULNERABILITY"]
+
+    @property
+    def secrets(self) -> List[CodeFinding]:
+        return [f for f in self.findings if f.category == "SECRET"]
+
+    @property
+    def blocking(self) -> List[CodeFinding]:
+        """Findings the AI risk classifier marked BLOCK — real, reachable
+        issues, as opposed to test fixtures or dead code."""
+        return [f for f in self.findings if f.action == "BLOCK"]
+
+    @classmethod
+    def _from_dict(cls, d: Dict[str, Any]) -> "CodeScanResult":
+        findings = [CodeFinding._from_dict(f) for f in (d.get("findings") or [])]
+        return cls(
+            id=d.get("id", 0),
+            verdict=d.get("verdict", ""),
+            risk_level=d.get("risk_level"),
+            threat_score=d.get("threat_score", 0),
+            summary=d.get("summary", ""),
+            report=d.get("report", ""),
+            findings=findings,
+            scan_type=d.get("scan_type", ""),
+            source=d.get("source", ""),
+            created_at=d.get("created_at", ""),
+            scan_duration_ms=d.get("scan_duration_ms", 0),
+        )
+
+
 class SpidercobError(Exception):
     def __init__(self, message: str, status_code: Optional[int] = None):
         super().__init__(message)
@@ -166,20 +253,10 @@ class Client:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def _request(self, method: str, path: str, body: Optional[Dict] = None) -> Dict:
-        url = f"{self.base_url}{path}"
-        data = json.dumps(body).encode() if body else None
-        req = Request(
-            url,
-            data=data,
-            method=method,
-            headers={
-                "X-API-Key": self.api_key,
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "spidercob-python/0.1.1",
-            },
-        )
+    def _send(self, req: Request) -> Dict:
+        """Send a prepared Request and translate transport-level errors into
+        the SDK's own exception types. Shared by the JSON (_request) and
+        multipart file-upload (_request_multipart) paths."""
         try:
             with urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode())
@@ -194,6 +271,51 @@ class Client:
             except Exception:
                 detail = body_text
             raise SpidercobError(f"API error {exc.code}: {detail}", status_code=exc.code) from exc
+
+    def _request(self, method: str, path: str, body: Optional[Dict] = None) -> Dict:
+        url = f"{self.base_url}{path}"
+        data = json.dumps(body).encode() if body else None
+        req = Request(
+            url,
+            data=data,
+            method=method,
+            headers={
+                "X-API-Key": self.api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "spidercob-python/0.1.1",
+            },
+        )
+        return self._send(req)
+
+    def _request_multipart(self, method: str, path: str, field_name: str, filename: str, content: bytes) -> Dict:
+        """Send a single file as multipart/form-data — no external HTTP
+        library involved (this SDK has zero dependencies by design), just a
+        hand-built body with a random boundary, same approach curl/browsers
+        use under the hood."""
+        boundary = f"SpidercobBoundary{uuid.uuid4().hex}"
+        parts = [
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'.encode(),
+            b"Content-Type: application/octet-stream\r\n\r\n",
+            content,
+            f"\r\n--{boundary}--\r\n".encode(),
+        ]
+        data = b"".join(parts)
+
+        url = f"{self.base_url}{path}"
+        req = Request(
+            url,
+            data=data,
+            method=method,
+            headers={
+                "X-API-Key": self.api_key,
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Accept": "application/json",
+                "User-Agent": "spidercob-python/0.4.0",
+            },
+        )
+        return self._send(req)
 
     def scan(
         self,
@@ -253,6 +375,52 @@ class Client:
         if isinstance(data, list):
             return [ScanResult._from_dict(d) for d in data]
         return []
+
+    def scan_code_file(self, path: str, source: str = "SDK") -> CodeScanResult:
+        """
+        Scan a single source file for both secrets and real vulnerabilities
+        (SQL injection, SSRF, command injection, etc. — via Semgrep AST/
+        dataflow analysis, not lexical regex) using the Spidercob API's
+        static analysis engine.
+
+        This is a different endpoint from ``scan()``/``scan_file()``, which
+        only look for secrets/PII in arbitrary text — vulnerability-logic
+        detection is scoped to actual source files.
+
+        Supported extensions: .py .js .ts .java .c .cpp .h .go .rb .php
+        (Semgrep rule coverage — actual vulnerability detection, as opposed
+        to secrets-only — currently applies to .py/.js/.ts/.java/.go/.php;
+        .c/.cpp/.h/.rb are accepted but only scanned for secrets today.)
+
+        Parameters
+        ----------
+        path:
+            Path to the source file to scan.
+        source:
+            Label for the scan source shown in the Spidercob dashboard.
+
+        Returns
+        -------
+        CodeScanResult
+            Findings split by category (``.secrets`` / ``.vulnerabilities``),
+            each carrying an AI risk verdict, action (BLOCK/ALLOW/REVIEW),
+            and specific remediation text.
+
+        Examples
+        --------
+        >>> result = client.scan_code_file("app.py")
+        >>> result.risk_level
+        'MEDIUM'
+        >>> result.vulnerabilities[0].type
+        'SQL Injection'
+        >>> result.vulnerabilities[0].action
+        'BLOCK'
+        """
+        with open(path, "rb") as fh:
+            content = fh.read()
+        filename = os.path.basename(path)
+        data = self._request_multipart("POST", "/api/security/scan", "file", filename, content)
+        return CodeScanResult._from_dict(data)
 
     def scan_deps(self, path: str):
         """
