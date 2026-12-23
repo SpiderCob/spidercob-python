@@ -1,5 +1,8 @@
 [build-system]
-requires = ["hatchling"]
+requires = [
+    "hatchling>=1.27,<2; python_version < '3.10'",
+    "hatchling>=1.33,<2; python_version >= '3.10'",
+]
 build-backend = "hatchling.build"
 
 [project]
@@ -29,9 +32,18 @@ Repository  = "https://github.com/SpiderCob/spidercob-python"
 "Bug Tracker" = "https://github.com/SpiderCob/spidercob-python/issues"
 
 [project.optional-dependencies]
-deps = ["osv-scan>=0.1.1"]
-ml = ["setfit>=0.7", "huggingface_hub>=0.20"]
-dev = ["pytest>=7", "responses>=0.25", "osv-scan>=0.1.1"]
+deps = ["osv-scan>=0.2.2,<0.3"]
+ml = [
+    "setfit>=1.2,<2",
+    "huggingface_hub>=0.36.2,<1; python_version < '3.10'",
+    "huggingface_hub>=2.8,<3; python_version >= '3.10'",
+]
+dev = [
+    "pytest>=8.4.2,<9; python_version < '3.10'",
+    "pytest>=9.2,<10; python_version >= '3.10'",
+    "responses>=0.26.3,<0.27",
+    "osv-scan>=0.2.2,<0.3",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/spidercob"]
