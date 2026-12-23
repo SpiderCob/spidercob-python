@@ -125,6 +125,23 @@ def test_listing_failure_falls_back_without_loading(classifier, ml):
     download.assert_not_called()
 
 
+@pytest.mark.parametrize("stage", ["list", "download"])
+def test_hub_connection_failure_falls_back_without_loading(classifier, ml, stage):
+    _, _, _, _, classify = classifier
+    from_pretrained, list_files, download = ml
+    failing_call = list_files if stage == "list" else download
+
+    class ConnectError(Exception):
+        pass
+
+    failing_call.side_effect = ConnectError("connection failed")
+
+    with pytest.warns(RuntimeWarning, match="Could not verify model files.*connection failed"):
+        assert classify("test example")["source"] == "heuristic"
+    failing_call.assert_called_once()
+    from_pretrained.assert_not_called()
+
+
 def test_untrained_setfit_head_falls_back(classifier, ml, monkeypatch, tmp_path):
     env, _, _, _, classify = classifier
     from_pretrained, _, _ = ml

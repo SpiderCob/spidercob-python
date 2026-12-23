@@ -42,17 +42,11 @@ def _local_model_files(directory):
             yield path
 
 
-def _contains_pickle(files, source):
+def _find_pickle(files):
     for filename in files:
         if Path(filename).suffix.lower() in _PICKLE_EXTENSIONS:
-            warnings.warn(
-                f"Skipping model {source}: unsafe pickle deserialization is disabled "
-                f"({filename}). Falling back to heuristics.",
-                RuntimeWarning,
-                stacklevel=3,
-            )
-            return True
-    return False
+            return filename
+    return None
 
 
 @lru_cache(maxsize=2)
@@ -75,19 +69,29 @@ def _load_model(path_env, repo_id, revision):
     is_local = os.path.isdir(local_path)
     source = local_path if is_local else repo_id
     try:
+        pickle_file = None
         if not is_local:
-            if _contains_pickle(_hf_model_files(repo_id, revision), repo_id):
-                return None
-            from huggingface_hub import snapshot_download
+            pickle_file = _find_pickle(_hf_model_files(repo_id, revision))
+            if pickle_file is None:
+                from huggingface_hub import snapshot_download
 
-            # SetFit forwards revision to the head loader, but not to the encoder.
-            local_path = snapshot_download(repo_id, revision=revision)
-            kwargs["revision"] = revision
-        if _contains_pickle(_local_model_files(Path(local_path)), source):
-            return None
-    except OSError as exc:
+                # SetFit forwards revision to the head loader, but not to the encoder.
+                local_path = snapshot_download(repo_id, revision=revision)
+                kwargs["revision"] = revision
+        if pickle_file is None:
+            pickle_file = _find_pickle(_local_model_files(Path(local_path)))
+    except Exception as exc:
         warnings.warn(
             f"Could not verify model files for {source}: {exc}. Falling back to heuristics.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return None
+
+    if pickle_file is not None:
+        warnings.warn(
+            f"Skipping model {source}: unsafe pickle deserialization is disabled "
+            f"({pickle_file}). Falling back to heuristics.",
             RuntimeWarning,
             stacklevel=2,
         )
