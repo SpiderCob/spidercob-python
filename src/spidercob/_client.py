@@ -624,12 +624,12 @@ class Client:
             raise ValueError("scan_repo() expects a directory path or a .zip file path")
 
         data = self._request_multipart("POST", "/api/scans/bulk/repo", "file", filename, zip_bytes)
-
-        if not poll:
-            return RepoScanResult._from_dict(data)
-
         data = _require_object(data, "Repo scan submission response")
         batch_id = _require_string(data, "batch_id")
+
+        if not poll:
+            return RepoScanResult._from_dict({"status": "PENDING", **data})
+
         start = time.monotonic()
         while True:
             result = self.get_repo_scan(batch_id)

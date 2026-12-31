@@ -148,6 +148,15 @@ def test_repo_scan_validates_submission_before_polling(client, responses, tmp_pa
     assert transport.call_count == 1
 
 
+def test_repo_scan_defaults_batch_only_submission_to_pending(client, responses, tmp_path):
+    transport = responses({"batch_id": "batch-123"})
+    result = client.scan_repo(str(tmp_path), poll=False)
+    assert result.batch_id == "batch-123"
+    assert result.status == "PENDING"
+    assert result.results == []
+    assert transport.call_count == 1
+
+
 def test_repo_scan_accepts_pending_and_completed_results(client, responses, tmp_path):
     responses(
         {"batch_id": "job", "status": "PENDING", "results": None},
