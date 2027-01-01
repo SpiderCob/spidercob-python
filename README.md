@@ -147,10 +147,17 @@ scans = client.list_scans(limit=20)
 
 ```python
 import sys
-from spidercob import Client
+from spidercob import Client, SpidercobError
 
-client = Client()
-result = client.scan_file("config.py")
+try:
+    result = Client().scan_file("config.py")
+except SpidercobError as e:
+    print(f"Scan failed: {e}", file=sys.stderr)
+    sys.exit(2)
+
+if result.status.lower() != "completed":
+    print(f"Scan incomplete (status: {result.status})", file=sys.stderr)
+    sys.exit(2)
 
 if result.critical:
     for f in result.critical:
@@ -162,7 +169,7 @@ if result.critical:
 ## Error handling
 
 ```python
-from spidercob import Client, AuthenticationError, RateLimitError, SpidercobError
+from spidercob import AuthenticationError, InvalidResponseError, RateLimitError, SpidercobError
 
 try:
     result = client.scan(text)
@@ -170,9 +177,36 @@ except AuthenticationError:
     print("Invalid API key")
 except RateLimitError:
     print("Rate limit hit — slow down or upgrade plan")
+except InvalidResponseError as e:
+    print(f"Invalid scan response: {e}")
 except SpidercobError as e:
     print(f"API error {e.status_code}: {e}")
 ```
+
+`InvalidResponseError` is a subclass of `SpidercobError`. The SDK raises it
+if a successful HTTP response is not valid JSON, or if required scan fields
+are missing or have the wrong shape. A text or file scan must return non-empty
+`status` and `verdict` strings and a `findings` array, which can be empty.
+
+## Scan dependencies without a Spidercob API key
+
+Install the dependency-scanning extra (or install `osv-scan` separately
+with `pip install osv-scan`):
+
+```bash
+pip install "spidercob[deps]"
+```
+
+```python
+from spidercob import scan_deps, scan_deps_text
+
+result = scan_deps("requirements.txt")
+result = scan_deps_text("requests==2.32.5", ecosystem="PyPI")
+```
+
+Both helpers query OSV.dev directly and do not require a `Client` instance
+or a Spidercob API key. They are also available as `Client.scan_deps()` and
+`Client.scan_deps_text()`. Hosted scans still require a Spidercob API key.
 
 ## Free tier — no API key needed
 

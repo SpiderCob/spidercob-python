@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import time
 import uuid
@@ -10,7 +11,6 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-import json
 
 
 BASE_URL = "https://spidercob.com"
@@ -36,6 +36,25 @@ def _zip_directory(dir_path: str) -> bytes:
     return buf.getvalue()
 
 
+def _require_object(value: Any, name: str) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        raise InvalidResponseError(f"{name} must be a JSON object")
+    return value
+
+
+def _require_string(data: Dict[str, Any], field_name: str) -> str:
+    value = data.get(field_name)
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidResponseError(f"'{field_name}' must be a non-empty string")
+    return value
+
+
+def _require_list(value: Any, name: str) -> List[Any]:
+    if not isinstance(value, list):
+        raise InvalidResponseError(f"{name} must be a JSON array")
+    return value
+
+
 @dataclass
 class Finding:
     type: str
@@ -49,6 +68,7 @@ class Finding:
 
     @classmethod
     def _from_dict(cls, d: Dict[str, Any]) -> "Finding":
+        _require_object(d, "Finding")
         return cls(
             type=d.get("type", ""),
             description=d.get("description", ""),
@@ -121,12 +141,15 @@ class ScanResult:
 
     @classmethod
     def _from_dict(cls, d: Dict[str, Any]) -> "ScanResult":
-        findings = [Finding._from_dict(f) for f in (d.get("findings") or [])]
+        _require_object(d, "Scan response")
+        status = _require_string(d, "status")
+        verdict = _require_string(d, "verdict")
+        findings = [Finding._from_dict(f) for f in _require_list(d.get("findings"), "'findings'")]
         return cls(
             id=d.get("id", 0),
-            status=d.get("status", ""),
+            status=status,
             risk_level=d.get("risk_level"),
-            verdict=d.get("verdict"),
+            verdict=verdict,
             threat_score=d.get("threat_score", 0),
             findings=findings,
             scan_duration_ms=d.get("scan_duration_ms") or d.get("duration", 0),
@@ -157,6 +180,7 @@ class CodeFinding:
 
     @classmethod
     def _from_dict(cls, d: Dict[str, Any]) -> "CodeFinding":
+        _require_object(d, "Code finding")
         return cls(
             category=d.get("category", ""),
             type=d.get("type", ""),
@@ -207,10 +231,12 @@ class CodeScanResult:
 
     @classmethod
     def _from_dict(cls, d: Dict[str, Any]) -> "CodeScanResult":
-        findings = [CodeFinding._from_dict(f) for f in (d.get("findings") or [])]
+        _require_object(d, "Code scan response")
+        verdict = _require_string(d, "verdict")
+        findings = [CodeFinding._from_dict(f) for f in _require_list(d.get("findings"), "'findings'")]
         return cls(
             id=d.get("id", 0),
-            verdict=d.get("verdict", ""),
+            verdict=verdict,
             risk_level=d.get("risk_level"),
             threat_score=d.get("threat_score", 0),
             summary=d.get("summary", ""),
@@ -234,11 +260,15 @@ class RepoFileResult:
 
     @classmethod
     def _from_dict(cls, d: Dict[str, Any]) -> "RepoFileResult":
+        _require_object(d, "Repo file result")
+        findings = d.get("findings")
         return cls(
             label=d.get("label", ""),
             status=d.get("status", ""),
             findings_count=d.get("findings_count", 0),
-            findings=[CodeFinding._from_dict(f) for f in (d.get("findings") or [])],
+            findings=[] if findings is None else [
+                CodeFinding._from_dict(f) for f in _require_list(findings, "'findings'")
+            ],
             error=d.get("error"),
         )
 
@@ -282,13 +312,19 @@ class RepoScanResult:
 
     @classmethod
     def _from_dict(cls, d: Dict[str, Any]) -> "RepoScanResult":
+        _require_object(d, "Repo scan response")
+        batch_id = _require_string(d, "batch_id")
+        status = _require_string(d, "status")
+        results = d.get("results")
         return cls(
-            batch_id=d.get("batch_id", ""),
-            status=d.get("status", "PENDING"),
+            batch_id=batch_id,
+            status=status,
             total_items=d.get("total_items", 0),
             completed=d.get("completed", 0),
             failed=d.get("failed", 0),
-            results=[RepoFileResult._from_dict(r) for r in (d.get("results") or [])],
+            results=[] if results is None else [
+                RepoFileResult._from_dict(r) for r in _require_list(results, "'results'")
+            ],
             created_at=d.get("created_at"),
             completed_at=d.get("completed_at"),
         )
@@ -305,6 +341,10 @@ class AuthenticationError(SpidercobError):
 
 
 class RateLimitError(SpidercobError):
+    pass
+
+
+class InvalidResponseError(SpidercobError):
     pass
 
 
@@ -346,13 +386,17 @@ class Client:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def _send(self, req: Request) -> Dict:
+    def _send(self, req: Request) -> Any:
         """Send a prepared Request and translate transport-level errors into
         the SDK's own exception types. Shared by the JSON (_request) and
         multipart file-upload (_request_multipart) paths."""
         try:
             with urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode())
+                body = resp.read()
+                try:
+                    return json.loads(body.decode())
+                except ValueError as exc:
+                    raise InvalidResponseError("API response is not valid JSON") from exc
         except HTTPError as exc:
             body_text = exc.read().decode(errors="replace")
             if exc.code == 401:
@@ -365,7 +409,7 @@ class Client:
                 detail = body_text
             raise SpidercobError(f"API error {exc.code}: {detail}", status_code=exc.code) from exc
 
-    def _request(self, method: str, path: str, body: Optional[Dict] = None) -> Dict:
+    def _request(self, method: str, path: str, body: Optional[Dict] = None) -> Any:
         url = f"{self.base_url}{path}"
         data = json.dumps(body).encode() if body else None
         req = Request(
@@ -381,7 +425,7 @@ class Client:
         )
         return self._send(req)
 
-    def _request_multipart(self, method: str, path: str, field_name: str, filename: str, content: bytes) -> Dict:
+    def _request_multipart(self, method: str, path: str, field_name: str, filename: str, content: bytes) -> Any:
         """Send a single file as multipart/form-data — no external HTTP
         library involved (this SDK has zero dependencies by design), just a
         hand-built body with a random boundary, same approach curl/browsers
@@ -465,9 +509,7 @@ class Client:
     def list_scans(self, limit: int = 20) -> List[ScanResult]:
         """List recent scans from your account."""
         data = self._request("GET", f"/api/scans/?limit={limit}")
-        if isinstance(data, list):
-            return [ScanResult._from_dict(d) for d in data]
-        return []
+        return [ScanResult._from_dict(d) for d in _require_list(data, "Scan list response")]
 
     def scan_code_file(self, path: str, source: str = "SDK") -> CodeScanResult:
         """
@@ -582,10 +624,11 @@ class Client:
             raise ValueError("scan_repo() expects a directory path or a .zip file path")
 
         data = self._request_multipart("POST", "/api/scans/bulk/repo", "file", filename, zip_bytes)
-        batch_id = data["batch_id"]
+        data = _require_object(data, "Repo scan submission response")
+        batch_id = _require_string(data, "batch_id")
 
         if not poll:
-            return RepoScanResult._from_dict(data)
+            return RepoScanResult._from_dict({"status": "PENDING", **data})
 
         start = time.monotonic()
         while True:
@@ -599,79 +642,90 @@ class Client:
         data = self._request("GET", f"/api/scans/bulk/{batch_id}")
         return RepoScanResult._from_dict(data)
 
-    def scan_deps(self, path: str):
-        """
-        Scan a dependency manifest file for known CVEs using OSV.dev.
+    @staticmethod
+    def scan_deps(path: str):
+        """Scan a dependency manifest without a Spidercob API key."""
+        return scan_deps(path)
 
-        Wraps the ``osv-scan`` library (``pip install osv-scan``).
-        No API key required — queries OSV.dev directly.
+    @staticmethod
+    def scan_deps_text(content: str, ecosystem: str, source: str = "<text>"):
+        """Scan dependency text without a Spidercob API key."""
+        return scan_deps_text(content, ecosystem=ecosystem, source=source)
 
-        Supported: requirements.txt, package.json, package-lock.json,
-        go.mod, Cargo.toml, pom.xml
 
-        Parameters
-        ----------
-        path:
-            Path to the manifest file.
+def scan_deps(path: str):
+    """
+    Scan a dependency manifest file for known CVEs using OSV.dev.
 
-        Returns
-        -------
-        osv_scan.ScanResult
+    Wraps the ``osv-scan`` library (``pip install osv-scan``).
+    No API key required — queries OSV.dev directly.
 
-        Raises
-        ------
-        ImportError
-            If ``osv-scan`` is not installed.
+    Supported: requirements.txt, package.json, package-lock.json,
+    go.mod, Cargo.toml, pom.xml
 
-        Examples
-        --------
-        >>> result = client.scan_deps("requirements.txt")
-        >>> result.highest_severity
-        'CRITICAL'
-        >>> result.critical[0].package
-        'django'
-        >>> result.critical[0].fix_versions
-        ['3.2.20']
-        """
-        try:
-            import osv_scan
-        except ImportError as exc:
-            raise ImportError(
-                "osv-scan is required for scan_deps(). "
-                "Install it with: pip install osv-scan"
-            ) from exc
-        return osv_scan.scan(path)
+    Parameters
+    ----------
+    path:
+        Path to the manifest file.
 
-    def scan_deps_text(self, content: str, ecosystem: str, source: str = "<text>"):
-        """
-        Scan dependency content directly for known CVEs using OSV.dev.
+    Returns
+    -------
+    osv_scan.ScanResult
 
-        Parameters
-        ----------
-        content:
-            Raw manifest content as a string.
-        ecosystem:
-            One of: ``"PyPI"``, ``"npm"``, ``"Go"``, ``"crates.io"``, ``"Maven"``
-        source:
-            Label shown in results (default: ``"<text>"``).
+    Raises
+    ------
+    ImportError
+        If ``osv-scan`` is not installed.
 
-        Raises
-        ------
-        ImportError
-            If ``osv-scan`` is not installed.
+    Examples
+    --------
+    >>> result = scan_deps("requirements.txt")
+    >>> result.highest_severity
+    'CRITICAL'
+    >>> result.critical[0].package
+    'django'
+    >>> result.critical[0].fix_versions
+    ['3.2.20']
+    """
+    try:
+        import osv_scan
+    except ImportError as exc:
+        raise ImportError(
+            "osv-scan is required for scan_deps(). "
+            "Install it with: pip install osv-scan"
+        ) from exc
+    return osv_scan.scan(path)
 
-        Examples
-        --------
-        >>> result = client.scan_deps_text(
-        ...     "requests==2.27.0\\ndjango==3.2.1",
-        ...     ecosystem="PyPI",
-        ... )
-        """
-        try:
-            import osv_scan
-        except ImportError as exc:
-            raise ImportError(
-                "osv-scan is required for scan_deps_text(). "
-                "Install it with: pip install osv-scan"
-            ) from exc
-        return osv_scan.scan_text(content, ecosystem=ecosystem, source=source)
+def scan_deps_text(content: str, ecosystem: str, source: str = "<text>"):
+    """
+    Scan dependency content directly for known CVEs using OSV.dev.
+
+    Parameters
+    ----------
+    content:
+        Raw manifest content as a string.
+    ecosystem:
+        One of: ``"PyPI"``, ``"npm"``, ``"Go"``, ``"crates.io"``, ``"Maven"``
+    source:
+        Label shown in results (default: ``"<text>"``).
+
+    Raises
+    ------
+    ImportError
+        If ``osv-scan`` is not installed.
+
+    Examples
+    --------
+    >>> result = scan_deps_text(
+    ...     "requests==2.27.0\\ndjango==3.2.1",
+    ...     ecosystem="PyPI",
+    ... )
+    """
+    try:
+        import osv_scan
+    except ImportError as exc:
+        raise ImportError(
+            "osv-scan is required for scan_deps_text(). "
+            "Install it with: pip install osv-scan"
+        ) from exc
+    return osv_scan.scan_text(content, ecosystem=ecosystem, source=source)
