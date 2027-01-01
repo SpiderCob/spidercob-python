@@ -28,12 +28,25 @@ Get your API key at [spidercob.com/settings](https://spidercob.com/settings).
 
 ## Authentication
 
-```python
-# Pass directly
-client = Client(api_key="your-api-key")
+Pass it directly:
 
-# Or set environment variable
+```python
+from spidercob import Client
+
+client = Client(api_key="your-api-key")
+```
+
+Or set the environment variable in your shell:
+
+```bash
 export SPIDERCOB_API_KEY=your-api-key
+```
+
+and create the client without arguments:
+
+```python
+from spidercob import Client
+
 client = Client()
 ```
 
